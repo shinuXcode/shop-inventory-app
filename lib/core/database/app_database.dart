@@ -415,11 +415,15 @@ class AppDatabase extends _$AppDatabase {
   Future<int> todayInvoiceCount() async {
     final now = DateTime.now();
     final start = DateTime(now.year, now.month, now.day);
-    final rows = await (select(invoices)
-          ..where((t) => t.createdAt.isBiggerOrEqualValue(start) &
-              t.status.equals('cancelled').not()))
-        .get();
-    return rows.length;
+    final row = await customSelect(
+      'SELECT COUNT(*) AS amount FROM invoices WHERE created_at >= ? AND status != ?',
+      variables: [
+        Variable<DateTime>(start),
+        const Variable<String>('cancelled'),
+      ],
+      readsFrom: {invoices},
+    ).getSingle();
+    return row.read<int>('amount');
   }
 
   Future<int> lowStockCount() => (select(items)..where((t) =>
