@@ -1141,6 +1141,12 @@ class AppDatabase extends _$AppDatabase {
     if (paymentMethod.trim().isEmpty) {
       throw ArgumentError('Payment method is required.');
     }
+    const supportedMethods = {'cash', 'upi', 'card', 'credit', 'bank', 'other'};
+    final normalizedCheckoutMethod = paymentMethod.trim().toLowerCase();
+    if (!supportedMethods.contains(normalizedCheckoutMethod) &&
+        !(normalizedCheckoutMethod == 'split' && paymentAllocations != null)) {
+      throw ArgumentError('Unsupported checkout payment method: $paymentMethod.');
+    }
     if (paymentAllocations != null) {
       if (paymentAllocations.isEmpty) {
         throw ArgumentError('Add at least one payment method or choose credit.');
