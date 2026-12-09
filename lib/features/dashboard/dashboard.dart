@@ -70,7 +70,8 @@ class DashboardData {
   final int creditOutstanding;
   final int grossProfit;
   final int expenses;
-  final GstSummary gstSummary;\n  final List<String> warnings;
+  final GstSummary gstSummary;
+  final List<String> warnings;
 }
 
 class DashboardPage extends ConsumerWidget {
