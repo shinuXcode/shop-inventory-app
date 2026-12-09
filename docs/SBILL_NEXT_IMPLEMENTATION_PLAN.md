@@ -1,6 +1,6 @@
 # SBILL next implementation plan
 
-**Baseline:** PR #6 branch `feat/sbill-one-phase-complete-system` plus merged PR #7 changes.  
+**Baseline:** PR #6 and PR #7 are merged into `main`.  
 **Delivery branch:** `feat/sbill-payments-udhar-designer-sync`  
 **Rule:** keep SQLite as the offline source of truth; preserve historical invoice snapshots and existing schema-v6 records. Do not ship a feature that merely displays a success state without a durable transaction or an independently verifiable provider result.
 
