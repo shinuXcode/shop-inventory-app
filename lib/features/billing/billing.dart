@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -90,7 +88,7 @@ class _BillingPageState extends ConsumerState<BillingPage> {
     super.dispose();
   }
 
-  void _search(String value) {
+  void _search(String _) {
     // Search is a local filter over the shared reactive SQLite stream.
     setState(() {});
   }
@@ -228,7 +226,16 @@ class _BillingPageState extends ConsumerState<BillingPage> {
             padding: const EdgeInsets.all(16),
             child: wide
               ? Row(children: [
-                  Expanded(flex: 3, child: _products(visibleItems)),
+                  Expanded(
+                    flex: 3,
+                    child: itemsAsync.when(
+                      loading: () => const Center(child: CircularProgressIndicator()),
+                      error: (error, _) => Center(
+                        child: Text(userFacingError(error, fallback: 'Products are temporarily unavailable.')),
+                      ),
+                      data: (_) => _products(visibleItems),
+                    ),
+                  ),
                   const SizedBox(width: 16),
                   SizedBox(width: 390, child: _cart(cart, totals)),
                 ])
