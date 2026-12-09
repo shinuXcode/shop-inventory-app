@@ -3,6 +3,7 @@ import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import '../billing/billing_calculator.dart';
 import '../billing/indian_gst.dart';
+import '../billing/checkout_payment_allocation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
@@ -1132,11 +1133,30 @@ class AppDatabase extends _$AppDatabase {
     String? customerId,
     required int discountMinor,
     required String paymentMethod,
+    List<CheckoutPaymentAllocation>? paymentAllocations,
+    String? notes,
     GstSupplyType gstSupplyType = GstSupplyType.intraState,
   }) async {
     if (cart.isEmpty) throw ArgumentError('Cart is empty.');
     if (paymentMethod.trim().isEmpty) {
       throw ArgumentError('Payment method is required.');
+    }
+    if (paymentAllocations != null) {
+      if (paymentAllocations.isEmpty) {
+        throw ArgumentError('Add at least one payment method or choose credit.');
+      }
+      const supportedMethods = {'cash', 'upi', 'card', 'bank', 'other'};
+      for (final allocation in paymentAllocations) {
+        if (!supportedMethods.contains(allocation.paymentMethod.trim().toLowerCase())) {
+          throw ArgumentError('Unsupported payment method: ${allocation.paymentMethod}.');
+        }
+        if (allocation.amountMinor <= 0) {
+          throw ArgumentError('Every payment amount must be greater than zero.');
+        }
+      }
+      if (paymentMethod.trim().toLowerCase() == 'credit') {
+        throw ArgumentError('Credit cannot be combined with collected payment allocations.');
+      }
     }
     if (cart.any((line) => line.quantity <= 0)) {
       throw ArgumentError('Every cart quantity must be positive.');
@@ -1203,6 +1223,29 @@ class AppDatabase extends _$AppDatabase {
         final customer = await customerById(customerId);
         if (customer == null) throw StateError('The selected customer no longer exists.');
       }
+      final normalizedMethod = paymentMethod.trim().toLowerCase();
+      final allocations = paymentAllocations ?? (normalizedMethod == 'credit'
+          ? const <CheckoutPaymentAllocation>[]
+          : <CheckoutPaymentAllocation>[
+              CheckoutPaymentAllocation(
+                paymentMethod: normalizedMethod,
+                amountMinor: totals.totalMinor,
+              ),
+            ]);
+      final paidMinor = allocations.fold<int>(0, (sum, value) => sum + value.amountMinor);
+      if (paidMinor > totals.totalMinor) {
+        throw ArgumentError('Collected payment cannot exceed the invoice total. Record cash change separately.');
+      }
+      final invoiceMethod = allocations.length > 1
+          ? 'split'
+          : allocations.isEmpty
+              ? 'credit'
+              : allocations.single.paymentMethod.trim().toLowerCase();
+      final paymentStatus = paidMinor >= totals.totalMinor
+          ? 'paid'
+          : paidMinor > 0
+              ? 'partial'
+              : 'unpaid';
       await into(invoices).insert(InvoicesCompanion.insert(
         id: invoiceId,
         invoiceNumber: invoiceNumber,
@@ -1215,9 +1258,10 @@ class AppDatabase extends _$AppDatabase {
         igstMinor: Value(gstTotals.igstMinor),
         gstSupplyType: Value(gstSupplyType.name),
         totalMinor: totals.totalMinor,
-        paidMinor: Value(paymentMethod.trim().toLowerCase() == 'credit' ? 0 : totals.totalMinor),
-        paymentStatus: Value(paymentMethod.trim().toLowerCase() == 'credit' ? 'unpaid' : 'paid'),
-        paymentMethod: paymentMethod.trim().toLowerCase(),
+        paidMinor: Value(paidMinor),
+        paymentStatus: Value(paymentStatus),
+        paymentMethod: invoiceMethod,
+        notes: Value(notes?.trim().isEmpty == true ? null : notes?.trim()),
         createdAt: now,
         updatedAt: now,
       ));
@@ -1267,22 +1311,25 @@ class AppDatabase extends _$AppDatabase {
         ));
       }
 
-      if (customerId != null && paymentMethod.trim().toLowerCase() != 'credit') {
-        final receiptId = const Uuid().v4();
-        await into(customerPayments).insert(CustomerPaymentsCompanion.insert(
-          id: receiptId,
-          customerId: customerId,
-          invoiceId: Value(invoiceId),
-          amountMinor: totals.totalMinor,
-          paymentMethod: paymentMethod.trim().toLowerCase(),
-          receivedAt: now,
-        ));
-        await into(syncQueue).insert(SyncQueueCompanion.insert(
-          entityType: 'customerPayment',
-          entityId: receiptId,
-          operation: 'upsert',
-          createdAt: now,
-        ));
+      if (customerId != null) {
+        for (final allocation in allocations) {
+          final receiptId = const Uuid().v4();
+          await into(customerPayments).insert(CustomerPaymentsCompanion.insert(
+            id: receiptId,
+            customerId: customerId,
+            invoiceId: Value(invoiceId),
+            amountMinor: allocation.amountMinor,
+            paymentMethod: allocation.paymentMethod.trim().toLowerCase(),
+            reference: Value(allocation.reference?.trim().isEmpty == true ? null : allocation.reference?.trim()),
+            receivedAt: now,
+          ));
+          await into(syncQueue).insert(SyncQueueCompanion.insert(
+            entityType: 'customerPayment',
+            entityId: receiptId,
+            operation: 'upsert',
+            createdAt: now,
+          ));
+        }
       }
 
       // Conditional SQL updates prevent stale carts or simultaneous checkouts
