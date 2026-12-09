@@ -7,18 +7,48 @@ import '../../core/database/app_database.dart';
 import '../../core/billing/money_formatter.dart';
 import '../shell/shell.dart';
 
+Future<T> _dashboardRead<T>(
+  String section,
+  Future<T> Function() read,
+  T fallback,
+  List<String> warnings,
+) async {
+  try {
+    return await read();
+  } catch (error, stackTrace) {
+    warnings.add(section);
+    debugPrint('[SBILL dashboard] $section query failed: $error');
+    debugPrintStack(stackTrace: stackTrace);
+    return fallback;
+  }
+}
+
 final dashboardDataProvider = FutureProvider.autoDispose<DashboardData>((ref) async {
   final db = ref.watch(databaseProvider);
-  final invoices = await db.recentInvoices(limit: 500);
-  final lowStock = await db.lowStockCount();
-  final topSellers = await db.topSellingItems(limit: 5);
-  final creditOutstanding = await db.creditOutstandingMinor();
+  final warnings = <String>[];
   final now = DateTime.now();
   final start = DateTime(now.year, now.month, now.day);
   final end = start.add(const Duration(days: 1));
-  final grossProfit = await db.grossProfitBetween(start, end);
-  final expenses = await db.expensesBetween(start, end);
-  final gstSummary = await db.gstSummaryBetween(start, end);
+
+  // Keep sections independent: one broken aggregate must not blank the dashboard.
+  final invoices = await _dashboardRead(
+    'Recent invoices', () => db.recentInvoices(limit: 500), <Invoice>[], warnings);
+  final lowStock = await _dashboardRead(
+    'Low-stock count', db.lowStockCount, 0, warnings);
+  final topSellers = await _dashboardRead(
+    'Top sellers', () => db.topSellingItems(limit: 5), <TopSellingItem>[], warnings);
+  final creditOutstanding = await _dashboardRead(
+    'Credit outstanding', db.creditOutstandingMinor, 0, warnings);
+  final grossProfit = await _dashboardRead(
+    'Gross profit', () => db.grossProfitBetween(start, end), 0, warnings);
+  final expenses = await _dashboardRead(
+    'Expenses', () => db.expensesBetween(start, end), 0, warnings);
+  final gstSummary = await _dashboardRead(
+    'GST summary',
+    () => db.gstSummaryBetween(start, end),
+    const GstSummary(cgstMinor: 0, sgstMinor: 0, igstMinor: 0),
+    warnings,
+  );
   return DashboardData(
     invoices: invoices,
     lowStock: lowStock,
@@ -27,11 +57,12 @@ final dashboardDataProvider = FutureProvider.autoDispose<DashboardData>((ref) as
     grossProfit: grossProfit,
     expenses: expenses,
     gstSummary: gstSummary,
+    warnings: warnings,
   );
 });
 
 class DashboardData {
-  const DashboardData({required this.invoices, required this.lowStock, required this.topSellers, required this.creditOutstanding, required this.grossProfit, required this.expenses, required this.gstSummary});
+  const DashboardData({required this.invoices, required this.lowStock, required this.topSellers, required this.creditOutstanding, required this.grossProfit, required this.expenses, required this.gstSummary, this.warnings = const []});
 
   final List<Invoice> invoices;
   final int lowStock;
@@ -39,7 +70,7 @@ class DashboardData {
   final int creditOutstanding;
   final int grossProfit;
   final int expenses;
-  final GstSummary gstSummary;
+  final GstSummary gstSummary;\n  final List<String> warnings;
 }
 
 class DashboardPage extends ConsumerWidget {
@@ -91,6 +122,30 @@ class DashboardPage extends ConsumerWidget {
           return ListView(
             padding: const EdgeInsets.all(16),
             children: [
+              if (data.warnings.isNotEmpty)
+                Card(
+                  color: Theme.of(context).colorScheme.errorContainer,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Some dashboard sections could not be loaded',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: Theme.of(context).colorScheme.onErrorContainer,
+                            )),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Unavailable: ${data.warnings.join(', ')}. Other sections remain available. Tap refresh to retry.',
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.onErrorContainer,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               LayoutBuilder(
                 builder: (context, constraints) {
                   final columns = constraints.maxWidth >= 1100
