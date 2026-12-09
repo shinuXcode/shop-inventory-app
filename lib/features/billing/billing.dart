@@ -14,6 +14,9 @@ import '../../core/widgets/user_facing_error.dart';
 import '../../core/settings/app_settings.dart';
 
 final cartProvider = NotifierProvider<CartController, List<CartLine>>(CartController.new);
+final billingItemsProvider = StreamProvider.autoDispose<List<Item>>(
+  (ref) => ref.watch(databaseProvider).watchActiveItems(),
+);
 
 class CartController extends Notifier<List<CartLine>> {
   @override List<CartLine> build() => [];
@@ -37,6 +40,17 @@ class CartController extends Notifier<List<CartLine>> {
   void remove(String id) => state = state.where((x) => x.id != id).toList();
   void clear() => state = [];
   void replace(List<CartLine> cart) => state = [...cart];
+  void refreshItems(List<Item> items) {
+    final current = {for (final item in items) item.id: item};
+    var changed = false;
+    final next = state.map((line) {
+      final latest = current[line.item.id];
+      if (latest == null || identical(latest, line.item)) return line;
+      changed = true;
+      return line.copyWith(item: latest);
+    }).toList();
+    if (changed) state = next;
+  }
 }
 
 class BillingPage extends ConsumerStatefulWidget {
@@ -48,7 +62,6 @@ class _BillingPageState extends ConsumerState<BillingPage> {
   final search = TextEditingController();
   final discount = TextEditingController(text: '0');
   final searchFocus = FocusNode();
-  List<Item> results = [];
   List<CartLine>? heldCart;
   List<Customer> customers = [];
   String? selectedCustomerId;
@@ -56,7 +69,6 @@ class _BillingPageState extends ConsumerState<BillingPage> {
   GstSupplyType gstSupplyType = GstSupplyType.intraState;
   AppSettings? settings;
   bool busy = false;
-  Timer? _searchDebounce;
 
   @override void initState() {
     super.initState();
@@ -67,7 +79,6 @@ class _BillingPageState extends ConsumerState<BillingPage> {
     final prefs = await SharedPreferences.getInstance();
     settings = AppSettings(prefs);
     final db = ref.read(databaseProvider);
-    results = await db.searchItems('');
     customers = await db.getCustomers();
     if (mounted) setState(() {});
   }
@@ -75,26 +86,13 @@ class _BillingPageState extends ConsumerState<BillingPage> {
   @override void dispose() {
     search.dispose();
     discount.dispose();
-    _searchDebounce?.cancel();
     searchFocus.dispose();
     super.dispose();
   }
 
-  Future<void> _search(String value) async {
-    _searchDebounce?.cancel();
-    final query = value.trim();
-    if (query.isEmpty) {
-      setState(() {});
-      final rows = await ref.read(databaseProvider).searchItems('');
-      if (!mounted) return;
-      setState(() => results = rows);
-      return;
-    }
-    _searchDebounce = Timer(const Duration(milliseconds: 140), () async {
-      final rows = await ref.read(databaseProvider).searchItems(query);
-      if (!mounted) return;
-      setState(() => results = rows);
-    });
+  void _search(String value) {
+    // Search is a local filter over the shared reactive SQLite stream.
+    setState(() {});
   }
 
   Future<void> _quickBarcodeAdd(String value) async {
@@ -108,7 +106,6 @@ class _BillingPageState extends ConsumerState<BillingPage> {
     if (exact.length == 1) {
       ref.read(cartProvider.notifier).add(exact.first);
       search.clear();
-      await _search('');
       searchFocus.requestFocus();
     } else if (exact.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -170,6 +167,18 @@ class _BillingPageState extends ConsumerState<BillingPage> {
       totals = BillingTotals(subtotalMinor: subtotal, taxMinor: 0, discountMinor: 0, totalMinor: subtotal);
     }
     final wide = MediaQuery.sizeOf(context).width >= 900;
+    final itemsAsync = ref.watch(billingItemsProvider);
+    ref.listen<AsyncValue<List<Item>>>(billingItemsProvider, (previous, next) {
+      next.whenData((items) => ref.read(cartProvider.notifier).refreshItems(items));
+    });
+    final allItems = itemsAsync.valueOrNull ?? <Item>[];
+    final query = search.text.trim().toLowerCase();
+    final visibleItems = query.isEmpty
+        ? allItems
+        : allItems.where((item) =>
+            item.name.toLowerCase().contains(query) ||
+            (item.sku ?? '').toLowerCase().contains(query) ||
+            (item.barcode ?? '').toLowerCase().contains(query)).toList();
 
     return Shortcuts(
       shortcuts: <LogicalKeySet, Intent>{
@@ -219,14 +228,22 @@ class _BillingPageState extends ConsumerState<BillingPage> {
             padding: const EdgeInsets.all(16),
             child: wide
               ? Row(children: [
-                  Expanded(flex: 3, child: _products()),
+                  Expanded(flex: 3, child: _products(visibleItems)),
                   const SizedBox(width: 16),
                   SizedBox(width: 390, child: _cart(cart, totals)),
                 ])
               : Column(children: [
                   _searchBox(),
                   const SizedBox(height: 8),
-                  Expanded(child: _productList()),
+                  Expanded(
+                    child: itemsAsync.when(
+                      loading: () => const Center(child: CircularProgressIndicator()),
+                      error: (error, _) => Center(
+                        child: Text(userFacingError(error, fallback: 'Products are temporarily unavailable.')),
+                      ),
+                      data: (_) => _productList(visibleItems),
+                    ),
+                  ),
                   const SizedBox(height: 8),
                   _cartSummary(cart, totals),
                 ]),
@@ -246,8 +263,12 @@ class _BillingPageState extends ConsumerState<BillingPage> {
     FocusManager.instance.primaryFocus?.unfocus();
   }
 
-  Widget _products() => Column(children: [
-    _searchBox(), const SizedBox(height: 12), Expanded(child: _productList())
+  Widget _products(List<Item> items) => Column(children: [
+    _searchBox(),
+    const SizedBox(height: 12),
+    Expanded(
+      child: _productList(items),
+    ),
   ]);
 
   Widget _searchBox() => TextField(
@@ -267,14 +288,14 @@ class _BillingPageState extends ConsumerState<BillingPage> {
     ),
   );
 
-  Widget _productList() => results.isEmpty
+  Widget _productList(List<Item> items) => items.isEmpty
     ? const Center(child: Text('No active products found.'))
     : ListView.separated(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      itemCount: results.length,
+      itemCount: items.length,
       separatorBuilder: (_, __) => const SizedBox(height: 6),
       itemBuilder: (_, i) {
-        final item = results[i];
+        final item = items[i];
         final subtitle = item.stockQuantity.toString() + ' in stock • ' +
           item.taxRate.toStringAsFixed(2) + '% tax' +
           (item.sku == null ? '' : ' • SKU ' + item.sku!);
