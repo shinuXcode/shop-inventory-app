@@ -151,6 +151,7 @@ class _InventoryPageState extends ConsumerState<InventoryPage> {
                                             item.name,
                                             overflow: TextOverflow.ellipsis,
                                           ),
+                                          onTap: () => _edit(context, item: item),
                                         ),
                                         DataCell(Text(item.sku ?? '—')),
                                         DataCell(
@@ -250,6 +251,7 @@ class _InventoryPageState extends ConsumerState<InventoryPage> {
                                     '${item.sku ?? 'No SKU'} • ${item.stockQuantity} in stock'
                                     '${low ? ' • Low stock' : ''}',
                                   ),
+                                  onTap: () => _edit(context, item: item),
                                   trailing: PopupMenuButton<String>(
                                     tooltip: 'Product actions',
                                     onSelected: (action) {
