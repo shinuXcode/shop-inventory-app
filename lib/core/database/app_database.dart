@@ -367,15 +367,24 @@ class AppDatabase extends _$AppDatabase {
 
   Future<List<TopSellingItem>> topSellingItems({int limit = 5}) async {
     final rows = await customSelect(
-      'SELECT item_name_snapshot AS name, '
-      'SUM(quantity) AS quantity, '
-      'SUM(line_total_minor) AS total_minor '
-      'FROM invoice_items '
-      'GROUP BY item_name_snapshot '
+      'SELECT ii.item_name_snapshot AS name, '
+      'SUM(ii.quantity - COALESCE((SELECT SUM(sri.quantity) '
+      'FROM sales_return_items sri WHERE sri.invoice_item_id = ii.id), 0)) AS quantity, '
+      'SUM(ii.line_total_minor - COALESCE((SELECT SUM(sri.line_total_minor) '
+      'FROM sales_return_items sri WHERE sri.invoice_item_id = ii.id), 0)) AS total_minor '
+      'FROM invoice_items ii INNER JOIN invoices i ON i.id = ii.invoice_id '
+      'WHERE i.status NOT IN (?, ?) '
+      'GROUP BY ii.item_name_snapshot '
+      'HAVING SUM(ii.quantity - COALESCE((SELECT SUM(sri.quantity) '
+      'FROM sales_return_items sri WHERE sri.invoice_item_id = ii.id), 0)) > 0 '
       'ORDER BY quantity DESC '
       'LIMIT ?',
-      variables: [Variable<int>(limit)],
-      readsFrom: {invoiceItems},
+      variables: [
+        const Variable<String>('cancelled'),
+        const Variable<String>('returned'),
+        Variable<int>(limit),
+      ],
+      readsFrom: {invoiceItems, invoices, salesReturnItems},
     ).get();
     return rows
         .map((row) => TopSellingItem(
@@ -389,14 +398,27 @@ class AppDatabase extends _$AppDatabase {
   Future<int> todaySalesMinor() async {
     final now = DateTime.now();
     final start = DateTime(now.year, now.month, now.day);
-    final rows = await (select(invoices)..where((t) => t.createdAt.isBiggerOrEqualValue(start))).get();
-    return rows.fold<int>(0, (sum, row) => sum + row.totalMinor);
+    final row = await customSelect(
+      'SELECT COALESCE(SUM(i.total_minor - COALESCE((SELECT SUM(r.total_minor) '
+      'FROM sales_returns r WHERE r.invoice_id = i.id), 0)), 0) AS amount '
+      'FROM invoices i WHERE i.created_at >= ? AND i.status NOT IN (?, ?)',
+      variables: [
+        Variable<DateTime>(start),
+        const Variable<String>('cancelled'),
+        const Variable<String>('returned'),
+      ],
+      readsFrom: {invoices, salesReturns},
+    ).getSingle();
+    return row.read<int>('amount');
   }
 
   Future<int> todayInvoiceCount() async {
     final now = DateTime.now();
     final start = DateTime(now.year, now.month, now.day);
-    final rows = await (select(invoices)..where((t) => t.createdAt.isBiggerOrEqualValue(start))).get();
+    final rows = await (select(invoices)
+          ..where((t) => t.createdAt.isBiggerOrEqualValue(start) &
+              t.status.equals('cancelled').not()))
+        .get();
     return rows.length;
   }
 
