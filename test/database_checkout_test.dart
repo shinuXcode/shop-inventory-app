@@ -2,6 +2,7 @@ import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sbill/core/database/app_database.dart';
 import 'package:sbill/core/billing/indian_gst.dart';
+import 'package:sbill/core/billing/checkout_payment_allocation.dart';
 
 void main() {
   late AppDatabase db;
@@ -196,4 +197,41 @@ void main() {
     expect(await db.select(db.invoices).get(), isEmpty);
     expect((await db.select(db.items).getSingle()).stockQuantity, 10);
   });
+  test('checkout records multiple payment allocations and partial balance', () async {
+    final item = await seedItem();
+    final now = DateTime(2026);
+    await db.saveCustomer(CustomersCompanion.insert(
+      id: 'customer-split',
+      name: 'Split Payment Customer',
+      createdAt: now,
+      updatedAt: now,
+    ));
+
+    await db.checkout(
+      invoiceId: 'invoice-split',
+      invoiceNumber: 'INV-SPLIT',
+      customerId: 'customer-split',
+      cart: [CartLine(id: 'line-split', item: item, quantity: 2)],
+      discountMinor: 0,
+      paymentMethod: 'split',
+      paymentAllocations: const [
+        CheckoutPaymentAllocation(paymentMethod: 'cash', amountMinor: 10000),
+        CheckoutPaymentAllocation(paymentMethod: 'upi', amountMinor: 20000, reference: 'UPI-REF-1'),
+      ],
+      notes: 'Cash tendered ₹100; change ₹0',
+    );
+
+    final invoice = (await db.invoiceById('invoice-split'))!;
+    expect(invoice.paymentMethod, 'split');
+    expect(invoice.paidMinor, 30000);
+    expect(invoice.paymentStatus, 'partial');
+    expect(invoice.notes, 'Cash tendered ₹100; change ₹0');
+
+    final receipts = await db.customerPaymentsFor('customer-split');
+    expect(receipts, hasLength(2));
+    expect(receipts.map((row) => row.paymentMethod).toSet(), {'cash', 'upi'});
+    expect(receipts.fold<int>(0, (sum, row) => sum + row.amountMinor), 30000);
+    expect(receipts.singleWhere((row) => row.paymentMethod == 'upi').reference, 'UPI-REF-1');
+  });
+
 }
