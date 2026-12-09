@@ -44,14 +44,18 @@ class SyncService {
     final client = Supabase.instance.client;
     if (client.auth.currentSession == null) return;
 
-    final prefs = await SharedPreferences.getInstance();
-    final settings = AppSettings(prefs);
-    final businessId = settings.businessId;
-    if (businessId == null || businessId.isEmpty) return;
-
+    // Claim the sync lock before the first await. Connectivity and timer events
+    // can otherwise enter this method together while SharedPreferences loads.
     syncing = true;
     lastError = null;
+    SharedPreferences? prefs;
+    var completed = false;
     try {
+      prefs = await SharedPreferences.getInstance();
+      final settings = AppSettings(prefs);
+      final businessId = settings.businessId;
+      if (businessId == null || businessId.isEmpty) return;
+
       final queue = await db.pendingSyncQueue(limit: 100);
       try {
         await _pushBusiness(settings, businessId, client);
@@ -77,13 +81,17 @@ class SyncService {
       if ((await db.pendingSyncCount()) == 0) {
         await _pullLatest(businessId, client);
       }
+      completed = lastError == null;
     } catch (e) {
       lastError = e.toString();
     } finally {
-      if (lastError == null) {
-        await prefs.setString('lastSyncAt', DateTime.now().toUtc().toIso8601String());
+      try {
+        if (completed && prefs != null) {
+          await prefs.setString('lastSyncAt', DateTime.now().toUtc().toIso8601String());
+        }
+      } finally {
+        syncing = false;
       }
-      syncing = false;
     }
   }
 
