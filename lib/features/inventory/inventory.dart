@@ -326,6 +326,10 @@ class _InventoryPageState extends ConsumerState<InventoryPage> {
 
   Future<void> _edit(BuildContext context, {Item? item}) async {
     final name = TextEditingController(text: item?.name ?? '');
+    final description = TextEditingController(text: item?.description ?? '');
+    final cost = TextEditingController(
+      text: item == null ? '0.00' : (item.costMinor / 100).toStringAsFixed(2),
+    );
     final sku = TextEditingController(text: item?.sku ?? '');
     final barcode = TextEditingController(text: item?.barcode ?? '');
     final hsnSac = TextEditingController(text: item?.hsnSac ?? '');
@@ -359,6 +363,13 @@ class _InventoryPageState extends ConsumerState<InventoryPage> {
                   ),
                   const SizedBox(height: 10),
                   TextField(
+                    controller: description,
+                    minLines: 2,
+                    maxLines: 4,
+                    decoration: const InputDecoration(labelText: 'Description'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
                     controller: sku,
                     decoration: const InputDecoration(labelText: 'SKU'),
                   ),
@@ -377,6 +388,12 @@ class _InventoryPageState extends ConsumerState<InventoryPage> {
                     controller: category,
                     decoration:
                         const InputDecoration(labelText: 'Category'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: cost,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(labelText: 'Cost price (₹)'),
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -428,19 +445,22 @@ class _InventoryPageState extends ConsumerState<InventoryPage> {
 
       if (ok != true || name.text.trim().isEmpty) return;
 
+      final costText = cost.text.trim();
       final priceText = price.text.trim();
       final taxText = tax.text.trim();
       final stockText = stock.text.trim();
       final thresholdText = lowStock.text.trim();
+      final costRupees = double.tryParse(costText);
       final priceRupees = double.tryParse(priceText);
       final taxRate = double.tryParse(taxText);
       final stockValue = int.tryParse(stockText);
       final threshold = int.tryParse(thresholdText);
 
-      if (priceRupees == null || !priceRupees.isFinite ||
+      if (costRupees == null || !costRupees.isFinite ||
+          priceRupees == null || !priceRupees.isFinite ||
           taxRate == null || !taxRate.isFinite ||
           stockValue == null || threshold == null ||
-          priceRupees < 0 || taxRate < 0 || taxRate > 100 ||
+          costRupees < 0 || priceRupees < 0 || taxRate < 0 || taxRate > 100 ||
           stockValue < 0 || threshold < 0) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -492,6 +512,8 @@ class _InventoryPageState extends ConsumerState<InventoryPage> {
                 sku.text.trim().isEmpty ? null : sku.text.trim(),
               ),
               name: name.text.trim(),
+              description: Value(description.text.trim().isEmpty ? null : description.text.trim()),
+              costMinor: Value((costRupees * 100).round()),
               priceMinor: (priceRupees * 100).round(),
               taxRate: Value(taxRate),
               stockQuantity: Value(stockValue),
@@ -516,6 +538,8 @@ class _InventoryPageState extends ConsumerState<InventoryPage> {
                 sku.text.trim().isEmpty ? null : sku.text.trim(),
               ),
               name: Value(name.text.trim()),
+              description: Value(description.text.trim().isEmpty ? null : description.text.trim()),
+              costMinor: Value((costRupees * 100).round()),
               priceMinor: Value((priceRupees * 100).round()),
               taxRate: Value(taxRate),
               stockQuantity: Value(stockValue),
@@ -536,8 +560,21 @@ class _InventoryPageState extends ConsumerState<InventoryPage> {
             );
 
       await ref.read(databaseProvider).saveItem(companion);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(item == null ? 'Product added.' : 'Product updated.')),
+        );
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save product: $error')),
+        );
+      }
     } finally {
       name.dispose();
+      description.dispose();
+      cost.dispose();
       sku.dispose();
       barcode.dispose();
       hsnSac.dispose();
