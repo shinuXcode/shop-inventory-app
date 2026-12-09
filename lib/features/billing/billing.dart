@@ -47,7 +47,7 @@ class CartController extends Notifier<List<CartLine>> {
       final latest = current[line.item.id];
       if (latest == null || identical(latest, line.item)) return line;
       changed = true;
-      return line.copyWith(item: latest);
+      return CartLine(id: line.id, item: latest, quantity: line.quantity);
     }).toList();
     if (changed) state = next;
   }
