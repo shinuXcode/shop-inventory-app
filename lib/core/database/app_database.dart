@@ -389,7 +389,7 @@ class AppDatabase extends _$AppDatabase {
     return rows
         .map((row) => TopSellingItem(
               name: row.read<String>('name'),
-              quantity: row.read<num>('quantity').toDouble(),
+              quantity: row.read<int>('quantity').toDouble(),
               totalMinor: row.read<int>('total_minor'),
             ))
         .toList();
