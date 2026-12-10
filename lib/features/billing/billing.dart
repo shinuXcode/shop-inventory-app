@@ -5,6 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../../app.dart';
 import '../../core/billing/billing_calculator.dart';
+import '../../core/billing/cash_denomination_calculator.dart';
+import '../../core/billing/checkout_payment_allocation.dart';
 import '../../core/billing/indian_gst.dart';
 import '../../core/billing/money_formatter.dart';
 import '../../core/database/app_database.dart';
@@ -64,6 +66,7 @@ class _BillingPageState extends ConsumerState<BillingPage> {
   List<Customer> customers = [];
   String? selectedCustomerId;
   String paymentMethod = 'cash';
+  List<CheckoutPaymentAllocation>? paymentAllocations;
   GstSupplyType gstSupplyType = GstSupplyType.intraState;
   AppSettings? settings;
   bool busy = false;
@@ -549,7 +552,7 @@ class _BillingPageState extends ConsumerState<BillingPage> {
       context: context,
       builder: (_) => SimpleDialog(
         title: const Text('Payment method'),
-        children: ['cash', 'upi', 'card', 'credit'].map((method) =>
+        children: ['cash', 'upi', 'card', 'credit', 'split'].map((method) =>
           SimpleDialogOption(
             onPressed: () => Navigator.pop(context, method),
             child: Row(children: [
@@ -559,16 +562,189 @@ class _BillingPageState extends ConsumerState<BillingPage> {
                   ? Icons.qr_code_2_outlined
                   : method == 'card'
                     ? Icons.credit_card_outlined
-                    : Icons.account_balance_wallet_outlined),
+                    : method == 'split'
+                      ? Icons.call_split_outlined
+                      : Icons.account_balance_wallet_outlined),
               const SizedBox(width: 12),
-              Text(method[0].toUpperCase() + method.substring(1)),
+              Text(method == 'split' ? 'Split payment' : method[0].toUpperCase() + method.substring(1)),
               const Spacer(),
               if (paymentMethod == method) const Icon(Icons.check),
             ]),
           )).toList(),
       ),
     );
-    if (selected != null) setState(() => paymentMethod = selected);
+    if (selected == null) return;
+    if (selected == 'split') {
+      final cart = ref.read(cartProvider);
+      final total = _totals(cart).totalMinor;
+      final allocations = await _splitPaymentDialog(total);
+      if (allocations == null) return;
+      setState(() {
+        paymentMethod = 'split';
+        paymentAllocations = allocations;
+      });
+    } else {
+      setState(() {
+        paymentMethod = selected;
+        paymentAllocations = null;
+      });
+    }
+  }
+
+  Future<List<CheckoutPaymentAllocation>?> _splitPaymentDialog(int totalMinor) async {
+    final controllers = {
+      'cash': TextEditingController(),
+      'upi': TextEditingController(),
+      'card': TextEditingController(),
+    };
+    try {
+      return await showDialog<List<CheckoutPaymentAllocation>>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) {
+            final values = controllers.map((key, controller) =>
+              MapEntry(key, ((double.tryParse(controller.text.trim()) ?? 0) * 100).round()));
+            final allocated = values.values.fold<int>(0, (sum, value) => sum + value);
+            final valid = allocated > 0 && allocated <= totalMinor;
+            return AlertDialog(
+              title: const Text('Split payment'),
+              content: SizedBox(
+                width: 380,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('Invoice total: ${_money(totalMinor)}'),
+                    const SizedBox(height: 12),
+                    for (final method in ['cash', 'upi', 'card'])
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: TextField(
+                          controller: controllers[method],
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          onChanged: (_) => setDialogState(() {}),
+                          decoration: InputDecoration(
+                            labelText: '${method[0].toUpperCase()}${method.substring(1)} amount',
+                            prefixText: '₹ ',
+                          ),
+                        ),
+                      ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text('Collected: ${_money(allocated)} • Balance: ${_money(totalMinor - allocated)}'),
+                    ),
+                    if (allocated > totalMinor)
+                      const Text('Collected amount cannot exceed invoice total.', style: TextStyle(color: Colors.red)),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+                FilledButton(
+                  onPressed: valid ? () {
+                    final result = <CheckoutPaymentAllocation>[
+                      for (final method in ['cash', 'upi', 'card'])
+                        if (values[method]! > 0)
+                          CheckoutPaymentAllocation(paymentMethod: method, amountMinor: values[method]!),
+                    ];
+                    Navigator.pop(dialogContext, result);
+                  } : null,
+                  child: const Text('Use split payment'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      for (final controller in controllers.values) {
+        controller.dispose();
+      }
+    }
+  }
+
+  Future<CashDenominationResult?> _cashDenominationDialog(int amountDueMinor) async {
+    final controllers = {
+      for (final denomination in CashDenominationCalculator.supportedRupeeDenominations)
+        denomination: TextEditingController(text: '0'),
+    };
+    try {
+      return await showDialog<CashDenominationResult>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) {
+            final counts = controllers.map((key, controller) =>
+              MapEntry(key, int.tryParse(controller.text.trim()) ?? 0));
+            CashDenominationResult? result;
+            try {
+              result = const CashDenominationCalculator().calculate(
+                amountDueMinor: amountDueMinor,
+                noteCounts: counts,
+              );
+            } on ArgumentError {
+              result = null;
+            }
+            return AlertDialog(
+              title: const Text('Cash received'),
+              content: SizedBox(
+                width: 420,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('Amount due: ${_money(amountDueMinor)}'),
+                    const SizedBox(height: 8),
+                    ...controllers.entries.map((entry) => Row(
+                      children: [
+                        SizedBox(width: 70, child: Text('₹${entry.key}')),
+                        Expanded(
+                          child: TextField(
+                            controller: entry.value,
+                            keyboardType: TextInputType.number,
+                            onChanged: (_) => setDialogState(() {}),
+                            decoration: const InputDecoration(
+                              labelText: 'Notes / coins',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    )),
+                    const SizedBox(height: 12),
+                    if (result == null)
+                      const Text('Enter valid non-negative whole-number counts.', style: TextStyle(color: Colors.red))
+                    else ...[
+                      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                        const Text('Tendered'), Text(_money(result.tenderedMinor)),
+                      ]),
+                      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                        const Text('Change'), Text(_money(result.changeMinor)),
+                      ]),
+                      if (!result.isSufficient)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text('Short by ${_money(result.shortfallMinor)}', style: const TextStyle(color: Colors.red)),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+                FilledButton(
+                  onPressed: result?.isSufficient == true
+                    ? () => Navigator.pop(dialogContext, result)
+                    : null,
+                  child: const Text('Confirm cash'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      for (final controller in controllers.values) {
+        controller.dispose();
+      }
+    }
   }
 
   void _holdCart() {
@@ -595,6 +771,11 @@ class _BillingPageState extends ConsumerState<BillingPage> {
         const SnackBar(content: Text('Discount cannot exceed the subtotal.')));
       return;
     }
+    if (paymentMethod == 'cash') {
+      final cash = await _cashDenominationDialog(totals.totalMinor);
+      if (cash == null) return;
+      if (!cash.isSufficient) return;
+    }
     final no = appSettings.invoicePrefix + '-' + DateTime.now().millisecondsSinceEpoch.toString();
     setState(() => busy = true);
     try {
@@ -605,6 +786,7 @@ class _BillingPageState extends ConsumerState<BillingPage> {
         customerId: selectedCustomerId,
         discountMinor: totals.discountMinor,
         paymentMethod: paymentMethod,
+        paymentAllocations: paymentAllocations,
         gstSupplyType: gstSupplyType,
       );
       ref.read(cartProvider.notifier).clear();
@@ -613,6 +795,7 @@ class _BillingPageState extends ConsumerState<BillingPage> {
         selectedCustomerId = null;
         discount.text = '0';
         paymentMethod = 'cash';
+        paymentAllocations = null;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Invoice ' + no + ' created • ' + _money(totals.totalMinor))),
